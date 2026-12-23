@@ -1,0 +1,20 @@
+{
+  "name": "opencode-retry-policy",
+  "version": "0.1.0",
+  "description": "Bounded OpenCode retries for explicitly classified transient provider errors",
+  "license": "MIT",
+  "type": "module",
+  "exports": "./index.js",
+  "files": ["index.js", "README.md", "LICENSE"],
+  "publishConfig": {"registry": "https://registry.npmjs.org/", "access": "public", "tag": "latest"},
+  "engines": {"node": ">=20"},
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:host": "node tests/host.mjs",
+    "check": "node --check index.js && node --check tests/host.mjs && npm test && npm run test:host && npm pack --dry-run"
+  },
+  "keywords": ["opencode", "plugin", "retry", "provider", "resilience"],
+  "repository": {"type": "git", "url": "git+https://github.com/HouMinXi/opencode-retry-policy.git"},
+  "bugs": {"url": "https://github.com/HouMinXi/opencode-retry-policy/issues"},
+  "homepage": "https://github.com/HouMinXi/opencode-retry-policy#readme"
+}
