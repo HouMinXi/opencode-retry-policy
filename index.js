@@ -1,7 +1,9 @@
-const PROVIDER_ID = "my-omni"
-const MODEL_ID = "openai-api-pool"
 const ERROR_TYPE = "provider.invalid-request"
-const MAX_EXTRA_RETRIES = 2
+
+export function normalizeModelAliases(value) {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.filter((entry) => typeof entry === "string" && /^[^/\s]+\/\S+$/.test(entry)))]
+}
 const DELAYS_MS = [1_000, 3_000]
 
 function parseErrorPayload(raw) {
@@ -18,8 +20,13 @@ function parseErrorPayload(raw) {
   return undefined
 }
 
-export function shouldRetryNestedModelNotFound(event) {
-  if (event?.model?.providerID !== PROVIDER_ID || event?.model?.id !== MODEL_ID) return false
+export function shouldRetryNestedModelNotFound(event, modelAliases = []) {
+  const aliases = normalizeModelAliases(modelAliases)
+  const providerID = event?.model?.providerID
+  const modelID = event?.model?.id
+  if (typeof providerID !== "string" || typeof modelID !== "string") return false
+  const modelAlias = `${providerID}/${modelID}`
+  if (!aliases.includes(modelAlias)) return false
   if (event?.error?.type !== ERROR_TYPE || event.error.status !== 200) return false
 
   const failure = parseErrorPayload(event.error.response?.body)
@@ -32,22 +39,20 @@ export function shouldRetryNestedModelNotFound(event) {
 
 export function retryDelayForAttempt(attempt) {
   if (!Number.isInteger(attempt) || attempt < 2) return undefined
-  const retryIndex = attempt - 2
-  return retryIndex < MAX_EXTRA_RETRIES ? DELAYS_MS[retryIndex] : undefined
+  return DELAYS_MS[attempt - 2]
 }
 
 export default {
   id: "opencode-retry-policy",
   async setup(ctx) {
-    await ctx.session.hook(
-      "retry",
-      (event) => {
-        if (!shouldRetryNestedModelNotFound(event)) return
-        const delay = retryDelayForAttempt(event.attempt)
-        if (delay === undefined) return
-        event.decision = { retry: true, delay }
-      },
-      { providerID: PROVIDER_ID },
-    )
+    const modelAliases = normalizeModelAliases(ctx.options?.models)
+    if (modelAliases.length === 0) return
+
+    await ctx.session.hook("retry", (event) => {
+      if (!shouldRetryNestedModelNotFound(event, modelAliases)) return
+      const delay = retryDelayForAttempt(event.attempt)
+      if (delay === undefined) return
+      event.decision = { retry: true, delay }
+    })
   },
 }

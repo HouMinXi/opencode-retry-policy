@@ -12,7 +12,7 @@ const CLI_PATH = process.env.OPENCODE_CLI_BIN || "/usr/share/opencode/opencode-c
 const EXPECTED_VERSION = "2.6.7"
 const SERVER_PASSWORD = ["local", "host", "test"].join("-")
 const PROVIDER_ID = "my-omni"
-const MODEL_ID = "openai-api-pool"
+const DEFAULT_MODEL_ID = "openai-api-pool"
 const STARTUP_TIMEOUT_MS = 15_000
 const WAIT_TIMEOUT_MS = 20_000
 const HTTP_TIMEOUT_MS = 10_000
@@ -92,8 +92,8 @@ function writeSseData(res, payload) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`)
 }
 
-function sendSuccess(res, text) {
-  const base = { id: "mock-chat", object: "chat.completion.chunk", created: 1, model: MODEL_ID }
+function sendSuccess(res, text, modelID) {
+  const base = { id: "mock-chat", object: "chat.completion.chunk", created: 1, model: modelID }
   writeSseHeaders(res)
   writeSseData(res, {
     ...base,
@@ -124,8 +124,8 @@ function sendNestedError(res, code, status) {
   res.end()
 }
 
-function sendPartialThenError(res, code, status, partialText) {
-  const base = { id: "mock-chat", object: "chat.completion.chunk", created: 1, model: MODEL_ID }
+function sendPartialThenError(res, code, status, partialText, modelID) {
+  const base = { id: "mock-chat", object: "chat.completion.chunk", created: 1, model: modelID }
   writeSseHeaders(res)
   writeSseData(res, {
     ...base,
@@ -135,7 +135,7 @@ function sendPartialThenError(res, code, status, partialText) {
   res.end()
 }
 
-function createMockServer(scenario) {
+function createMockServer(scenario, modelID) {
   const state = {
     requests: [],
     chatRequests: [],
@@ -180,7 +180,7 @@ function createMockServer(scenario) {
 
       if (isTitle) {
         state.titleRequests.push(record)
-        sendSuccess(res, "Mock Title")
+        sendSuccess(res, "Mock Title", modelID)
         return
       }
 
@@ -189,7 +189,7 @@ function createMockServer(scenario) {
       const action = scenario(index)
       if (action.kind === "success") {
         state.responses.push({ receivedAt, kind: "success", status: 200 })
-        sendSuccess(res, action.text ?? "hi")
+        sendSuccess(res, action.text ?? "hi", modelID)
         return
       }
       if (action.kind === "partial-error") {
@@ -200,7 +200,7 @@ function createMockServer(scenario) {
           code: action.code,
           nestedStatus: action.status,
         })
-        sendPartialThenError(res, action.code, action.status, action.partialText ?? "partial")
+        sendPartialThenError(res, action.code, action.status, action.partialText ?? "partial", modelID)
         return
       }
       state.responses.push({
@@ -357,13 +357,13 @@ function assertCommon(state) {
   )
   for (const record of state.requests) {
     assert.equal(record.url, "/v1/chat/completions", "unexpected request route")
-    assert.equal(record.body.model, MODEL_ID, "unexpected model in mock request")
+    assert.equal(typeof record.body.model, "string", "mock request is missing model ID")
     assert.equal(record.headers.authorization, "Bearer dummy", "missing or unexpected mock credential header")
   }
 }
 
-async function runCase({ name, scenario, verify }) {
-  const { server, state } = createMockServer(scenario)
+async function runCase({ name, modelID = DEFAULT_MODEL_ID, configuredModels, scenario, verify }) {
+  const { server, state } = createMockServer(scenario, modelID)
   const tempHome = fs.mkdtempSync(path.join(TEMP_BASE, "opencode-retry-host-"))
   tempDirs.add(tempHome)
   let child
@@ -377,7 +377,7 @@ async function runCase({ name, scenario, verify }) {
     fs.mkdirSync(configDir, { recursive: true })
     const config = {
       $schema: "https://opencode.ai/config.json",
-      model: `${PROVIDER_ID}/${MODEL_ID}`,
+      model: `${PROVIDER_ID}/${modelID}`,
       providers: {
         [PROVIDER_ID]: {
           name: "Local mock",
@@ -385,11 +385,11 @@ async function runCase({ name, scenario, verify }) {
           package: "@opencode/ai/providers/openai-compatible",
           settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
           models: {
-            [MODEL_ID]: { name: MODEL_ID, limit: { context: 100_000 } },
+            [modelID]: { name: modelID, limit: { context: 100_000 } },
           },
         },
       },
-      plugins: [REPO_ROOT],
+      plugins: [{ package: REPO_ROOT, options: { models: configuredModels ?? [`${PROVIDER_ID}/${modelID}`] } }],
     }
     fs.writeFileSync(path.join(configDir, "opencode.json"), JSON.stringify(config, null, 2))
 
@@ -548,6 +548,45 @@ async function main() {
         assert.equal(messageText(assistants[0]), "hi")
         assert.equal(assistants[0].finish, "stop")
         assert.equal(idleMessage(messages)?.outcome, "succeeded")
+      },
+    },
+    {
+      name: "empty alias list leaves retries disabled",
+      configuredModels: [],
+      scenario: (index) =>
+        index === 1 ? { kind: "nested-error", code: "model_not_found", status: 404 } : { kind: "success" },
+      verify({ state, events, messages }) {
+        assert.equal(state.chatRequests.length, 1, "empty options must not retry")
+        assert.equal(retryEvents(events).length, 0)
+        assert.ok(events.some((event) => event.type === "session.execution.failed"))
+        assert.equal(idleMessage(messages)?.outcome, "failed")
+      },
+    },
+    {
+      name: "configured Gemini-4 alias retries the same structured 404",
+      modelID: "Gemini-4",
+      configuredModels: ["my-omni/Gemini-4"],
+      scenario: (index) =>
+        index === 1 ? { kind: "nested-error", code: "model_not_found", status: 404 } : { kind: "success" },
+      verify({ state, events, messages }) {
+        assert.equal(state.chatRequests.length, 2, "expected Gemini-4 request and one retry")
+        assert.ok(state.chatRequests.every((request) => request.body.model === "Gemini-4"))
+        assert.deepEqual(retryEvents(events).map((event) => event.data?.attempt), [2])
+        assert.ok(events.some((event) => event.type === "session.execution.succeeded"))
+        assert.equal(messageText(assistantMessages(messages)[0]), "hi")
+      },
+    },
+    {
+      name: "unlisted Gemini-4 alias does not retry",
+      modelID: "Gemini-4",
+      configuredModels: ["my-omni/openai-api-pool"],
+      scenario: (index) =>
+        index === 1 ? { kind: "nested-error", code: "model_not_found", status: 404 } : { kind: "success" },
+      verify({ state, events, messages }) {
+        assert.equal(state.chatRequests.length, 1, "unlisted alias must not issue a retry request")
+        assert.equal(retryEvents(events).length, 0)
+        assert.ok(events.some((event) => event.type === "session.execution.failed"))
+        assert.equal(idleMessage(messages)?.outcome, "failed")
       },
     },
     {

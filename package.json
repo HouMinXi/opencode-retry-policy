@@ -1,6 +1,6 @@
 {
   "name": "opencode-retry-policy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Bounded OpenCode retries for explicitly classified transient provider errors",
   "license": "MIT",
   "type": "module",
