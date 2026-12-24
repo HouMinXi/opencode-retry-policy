@@ -362,7 +362,7 @@ function assertCommon(state) {
   }
 }
 
-async function runCase({ name, modelID = DEFAULT_MODEL_ID, configuredModels, scenario, verify }) {
+async function runCase({ name, modelID = DEFAULT_MODEL_ID, switchTo, configuredModels, scenario, verify }) {
   const { server, state } = createMockServer(scenario, modelID)
   const tempHome = fs.mkdtempSync(path.join(TEMP_BASE, "opencode-retry-host-"))
   tempDirs.add(tempHome)
@@ -375,6 +375,7 @@ async function runCase({ name, modelID = DEFAULT_MODEL_ID, configuredModels, sce
     const mockPort = await listen(server)
     const configDir = path.join(tempHome, ".config", "opencode")
     fs.mkdirSync(configDir, { recursive: true })
+    const modelIDs = switchTo && switchTo !== modelID ? [modelID, switchTo] : [modelID]
     const config = {
       $schema: "https://opencode.ai/config.json",
       model: `${PROVIDER_ID}/${modelID}`,
@@ -384,9 +385,9 @@ async function runCase({ name, modelID = DEFAULT_MODEL_ID, configuredModels, sce
           env: ["MOCK_API_KEY"],
           package: "@opencode/ai/providers/openai-compatible",
           settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
-          models: {
-            [modelID]: { name: modelID, limit: { context: 100_000 } },
-          },
+          models: Object.fromEntries(
+            modelIDs.map((id) => [id, { name: id, limit: { context: 100_000 } }]),
+          ),
         },
       },
       plugins: [{ package: REPO_ROOT, options: { models: configuredModels ?? [`${PROVIDER_ID}/${modelID}`] } }],
@@ -431,31 +432,46 @@ async function runCase({ name, modelID = DEFAULT_MODEL_ID, configuredModels, sce
     const sessionID = created.json?.data?.id
     assert.ok(typeof sessionID === "string" && sessionID.startsWith("ses"), "missing session ID")
 
-    const prompted = await requestJson(`${base}/api/session/${sessionID}/prompt`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ text: "say hi" }),
-    })
-    assert.equal(prompted.status, 200, `session.prompt failed: ${prompted.status} ${prompted.text}`)
+    async function promptAndWait(text) {
+      const before = events.length
+      const prompted = await requestJson(`${base}/api/session/${sessionID}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text }),
+      })
+      assert.equal(prompted.status, 200, `session.prompt failed: ${prompted.status} ${prompted.text}`)
 
-    const waited = await requestJson(`${base}/api/experimental/session/${sessionID}/wait`, {
-      method: "POST",
-      headers,
-      timeoutMs: WAIT_TIMEOUT_MS,
-    })
-    assert.equal(waited.status, 204, `session wait failed: ${waited.status} ${waited.text}`)
+      const waited = await requestJson(`${base}/api/experimental/session/${sessionID}/wait`, {
+        method: "POST",
+        headers,
+        timeoutMs: WAIT_TIMEOUT_MS,
+      })
+      assert.equal(waited.status, 204, `session wait failed: ${waited.status} ${waited.text}`)
 
-    await waitUntil(
-      () =>
-        events.some(
-          (event) =>
-            event.type === "session.execution.succeeded" || event.type === "session.execution.failed",
-        ),
-      5_000,
-      "terminal session execution event",
-      eventStream.getError,
-    )
-    await delay(100)
+      await waitUntil(
+        () =>
+          events.slice(before).some(
+            (event) =>
+              event.type === "session.execution.succeeded" || event.type === "session.execution.failed",
+          ),
+        5_000,
+        "terminal session execution event",
+        eventStream.getError,
+      )
+      await delay(100)
+    }
+
+    await promptAndWait("say hi")
+
+    if (switchTo) {
+      const switched = await requestJson(`${base}/api/session/${sessionID}/model`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: { providerID: PROVIDER_ID, id: switchTo } }),
+      })
+      assert.equal(switched.status, 204, `session model switch failed: ${switched.status} ${switched.text}`)
+      await promptAndWait("say hi after switch")
+    }
 
     const messagesResponse = await requestJson(`${base}/api/session/${sessionID}/message?order=asc`, {
       headers,
@@ -574,6 +590,32 @@ async function main() {
         assert.deepEqual(retryEvents(events).map((event) => event.data?.attempt), [2])
         assert.ok(events.some((event) => event.type === "session.execution.succeeded"))
         assert.equal(messageText(assistantMessages(messages)[0]), "hi")
+      },
+    },
+    {
+      name: "switching from openai-api-pool to Gemini-4 retries nested 404",
+      modelID: "openai-api-pool",
+      switchTo: "Gemini-4",
+      configuredModels: ["my-omni/openai-api-pool", "my-omni/Gemini-4"],
+      scenario: (index) =>
+        index === 2 ? { kind: "nested-error", code: "model_not_found", status: 404 } : { kind: "success" },
+      verify({ state, events, messages }) {
+        assert.equal(state.chatRequests.length, 3, "expected first success, switched request, and one retry")
+        assert.deepEqual(
+          state.chatRequests.map((request) => request.body.model),
+          ["openai-api-pool", "Gemini-4", "Gemini-4"],
+        )
+        assert.deepEqual(retryEvents(events).map((event) => event.data?.attempt), [2])
+        assert.ok(events.some((event) => event.type === "session.execution.succeeded"))
+        assert.ok(
+          messages.some((message) => message.type === "model-switched" && message.model?.id === "Gemini-4"),
+          "expected model-switched message to Gemini-4",
+        )
+        const assistants = assistantMessages(messages)
+        assert.equal(assistants.length, 2)
+        assert.equal(messageText(assistants[0]), "hi")
+        assert.equal(messageText(assistants[1]), "hi")
+        assert.equal(idleMessage(messages)?.outcome, "succeeded")
       },
     },
     {
