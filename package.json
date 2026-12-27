@@ -1,20 +1,46 @@
 {
   "name": "opencode-retry-policy",
-  "version": "0.2.0",
-  "description": "Bounded OpenCode retries for explicitly classified transient provider errors",
+  "version": "0.3.0",
+  "description": "Bounded OpenCode retries and opt-in auto-resume for explicitly classified transient provider errors",
   "license": "MIT",
   "type": "module",
   "exports": "./index.js",
-  "files": ["index.js", "README.md", "LICENSE"],
-  "publishConfig": {"registry": "https://registry.npmjs.org/", "access": "public", "tag": "latest"},
-  "engines": {"node": ">=20"},
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "latest"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node --test tests/*.test.js",
     "test:host": "node tests/host.mjs",
-    "check": "node --check index.js && node --check tests/host.mjs && npm test && npm run test:host && npm pack --dry-run"
+    "check": "node --check index.js && node --check tests/host.mjs && node --check tests/policy.test.js && node --check tests/auto-resume.test.js && node --check tests/auto-resume-host.mjs && node --check tests/mutations.mjs && npm test && npm run test:mutations && npm run test:host && npm run test:host:auto-resume && npm pack --dry-run",
+    "test:host:auto-resume": "node tests/auto-resume-host.mjs",
+    "test:mutations": "node tests/mutations.mjs unit",
+    "test:mutations:host": "node tests/mutations.mjs host"
   },
-  "keywords": ["opencode", "plugin", "retry", "provider", "resilience"],
-  "repository": {"type": "git", "url": "git+https://github.com/HouMinXi/opencode-retry-policy.git"},
-  "bugs": {"url": "https://github.com/HouMinXi/opencode-retry-policy/issues"},
+  "keywords": [
+    "opencode",
+    "plugin",
+    "retry",
+    "provider",
+    "resilience",
+    "auto-resume",
+    "resume"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HouMinXi/opencode-retry-policy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HouMinXi/opencode-retry-policy/issues"
+  },
   "homepage": "https://github.com/HouMinXi/opencode-retry-policy#readme"
 }
